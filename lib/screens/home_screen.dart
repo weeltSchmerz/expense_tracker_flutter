@@ -1,21 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../models/expense.dart';
 import '../services/expense_storage.dart';
 import 'expense_form_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, required this.storage});
+
+  final ExpenseStorage storage;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final ExpenseStorage _storage = ExpenseStorage();
-
   List<Expense> _expenses = [];
   bool _isLoading = true;
+  String? _errorMessage;
+
+  static final _dateFormat = DateFormat('dd/MM/yyyy');
 
   @override
   void initState() {
@@ -24,102 +28,105 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadExpenses() async {
-    final List<Expense> expenses = await _storage.getExpenses();
-
-    setState(() {
-      _expenses = expenses;
-      _isLoading = false;
-    });
-  }
-
-  Future<void> _saveExpenses() async {
-    await _storage.saveExpenses(_expenses);
+    try {
+      final expenses = await widget.storage.getExpenses();
+      if (!mounted) return;
+      setState(() {
+        _expenses = expenses;
+        _isLoading = false;
+      });
+    } on ExpenseStorageException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message;
+        _isLoading = false;
+      });
+    }
   }
 
   Future<void> _addExpense() async {
-    final Expense? newExpense = await Navigator.push(
+    final Expense? newExpense = await Navigator.push<Expense>(
       context,
-      MaterialPageRoute(
-        builder: (_) => const ExpenseFormScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const ExpenseFormScreen()),
     );
 
-    if (newExpense != null) {
-      setState(() {
-        _expenses.add(newExpense);
-      });
+    if (newExpense == null) return;
 
-      await _saveExpenses();
+    try {
+      await widget.storage.addExpense(newExpense);
+      setState(() => _expenses.add(newExpense));
+    } on ExpenseStorageException {
+      _showErrorSnackBar('Failed to save expense');
     }
   }
 
-  Future<void> _editExpense(int index) async {
-    final Expense? updatedExpense = await Navigator.push(
+  Future<void> _editExpense(Expense original) async {
+    final Expense? updated = await Navigator.push<Expense>(
       context,
-      MaterialPageRoute(
-        builder: (_) => ExpenseFormScreen(
-          expense: _expenses[index],
-        ),
-      ),
+      MaterialPageRoute(builder: (_) => ExpenseFormScreen(expense: original)),
     );
 
-    if (updatedExpense != null) {
-      setState(() {
-        _expenses[index] = updatedExpense;
-      });
+    if (updated == null) return;
 
-      await _saveExpenses();
+    // Build the new list from identity, not a stale index
+    final updatedList = [
+      for (final e in _expenses) e.id == original.id ? updated : e,
+    ];
+
+    try {
+      await widget.storage.saveExpenses(updatedList);
+      setState(() => _expenses = updatedList);
+    } on ExpenseStorageException {
+      _showErrorSnackBar('Failed to update expense');
     }
   }
 
-  Future<void> _deleteExpense(int index) async {
-    final bool? confirmDelete = await showDialog<bool>(
+  Future<void> _deleteExpense(Expense expense) async {
+    final bool? confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Delete Expense'),
-          content: const Text('Are you sure you want to delete this expense?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Expense'),
+        content: const Text('Are you sure you want to delete this expense?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
     );
 
-    if (confirmDelete == true) {
-      setState(() {
-        _expenses.removeAt(index);
-      });
+    if (confirmed != true) return;
 
-      await _saveExpenses();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Expense deleted successfully'),
-          ),
-        );
-      }
+    try {
+      await widget.storage.deleteExpense(expense.id);
+      setState(() => _expenses.removeWhere((e) => e.id == expense.id));
+      _showSuccessSnackBar('Expense deleted');
+    } on ExpenseStorageException {
+      _showErrorSnackBar('Failed to delete expense');
     }
   }
 
-  double get _totalAmount {
-    return _expenses.fold(
-      0,
-      (sum, expense) => sum + expense.amount,
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: Colors.red),
     );
   }
 
-  String _formatDate(DateTime date) {
-    return '${date.day}/${date.month}/${date.year}';
+  void _showSuccessSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
+
+  double get _totalAmount =>
+      _expenses.fold(0, (sum, e) => sum + e.amount);
 
   Widget _buildSummaryCard() {
     return Card(
@@ -134,10 +141,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Total Expenses',
-                    style: TextStyle(fontSize: 16),
-                  ),
+                  const Text('Total Expenses', style: TextStyle(fontSize: 16)),
                   Text(
                     '\$${_totalAmount.toStringAsFixed(2)}',
                     style: const TextStyle(
@@ -163,16 +167,9 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            Icons.receipt_long,
-            size: 80,
-            color: Colors.grey,
-          ),
+          Icon(Icons.receipt_long, size: 80, color: Colors.grey),
           SizedBox(height: 16),
-          Text(
-            'No expenses added yet',
-            style: TextStyle(fontSize: 18),
-          ),
+          Text('No expenses added yet', style: TextStyle(fontSize: 18)),
           SizedBox(height: 8),
           Text(
             'Tap the + button to add your first expense',
@@ -187,13 +184,11 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView.builder(
       itemCount: _expenses.length,
       itemBuilder: (context, index) {
-        final Expense expense = _expenses[index];
+        final expense = _expenses[index];
+        final hasNote = expense.note.isNotEmpty;
 
         return Card(
-          margin: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 6,
-          ),
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: ListTile(
             leading: CircleAvatar(
               child: Text(
@@ -207,9 +202,11 @@ class _HomeScreenState extends State<HomeScreen> {
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             subtitle: Text(
-              '${expense.category} • ${_formatDate(expense.date)}\n${expense.note}',
+              hasNote
+                  ? '${expense.category} • ${_dateFormat.format(expense.date)}\n${expense.note}'
+                  : '${expense.category} • ${_dateFormat.format(expense.date)}',
             ),
-            isThreeLine: expense.note.isNotEmpty,
+            isThreeLine: hasNote,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -222,32 +219,25 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 PopupMenuButton<String>(
                   onSelected: (value) {
-                    if (value == 'edit') {
-                      _editExpense(index);
-                    } else if (value == 'delete') {
-                      _deleteExpense(index);
-                    }
+                    if (value == 'edit') _editExpense(expense);
+                    if (value == 'delete') _deleteExpense(expense);
                   },
-                  itemBuilder: (context) => const [
+                  itemBuilder: (_) => const [
                     PopupMenuItem(
                       value: 'edit',
-                      child: Row(
-                        children: [
-                          Icon(Icons.edit),
-                          SizedBox(width: 8),
-                          Text('Edit'),
-                        ],
-                      ),
+                      child: Row(children: [
+                        Icon(Icons.edit),
+                        SizedBox(width: 8),
+                        Text('Edit'),
+                      ]),
                     ),
                     PopupMenuItem(
                       value: 'delete',
-                      child: Row(
-                        children: [
-                          Icon(Icons.delete),
-                          SizedBox(width: 8),
-                          Text('Delete'),
-                        ],
-                      ),
+                      child: Row(children: [
+                        Icon(Icons.delete),
+                        SizedBox(width: 8),
+                        Text('Delete'),
+                      ]),
                     ),
                   ],
                 ),
@@ -266,21 +256,23 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('Expense Tracker'),
         centerTitle: true,
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: _buildSummaryCard(),
-                ),
-                Expanded(
-                  child: _expenses.isEmpty
-                      ? _buildEmptyState()
-                      : _buildExpenseList(),
-                ),
-              ],
-            ),
+      body: switch ((_isLoading, _errorMessage)) {
+        (true, _) => const Center(child: CircularProgressIndicator()),
+        (_, final msg?) => Center(child: Text(msg)),
+        _ => Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: _buildSummaryCard(),
+              ),
+              Expanded(
+                child: _expenses.isEmpty
+                    ? _buildEmptyState()
+                    : _buildExpenseList(),
+              ),
+            ],
+          ),
+      },
       floatingActionButton: FloatingActionButton(
         onPressed: _addExpense,
         child: const Icon(Icons.add),

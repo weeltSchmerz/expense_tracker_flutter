@@ -1,7 +1,7 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/expense_storage.dart';
 import 'home_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -14,7 +14,9 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _animationController;
-  late Animation<double> _scaleAnimation;
+  late CurvedAnimation _scaleAnimation;
+
+  static const _minSplashDuration = Duration(seconds: 2);
 
   @override
   void initState() {
@@ -31,21 +33,25 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     _animationController.forward();
-
-    Timer(const Duration(seconds: 3), () {
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const HomeScreen(),
-        ),
-      );
-    });
+    _initAndNavigate();
   }
+
+  Future<void> _initAndNavigate() async {
+  await Future.delayed(_minSplashDuration);
+
+  if (!mounted) return;
+
+  Navigator.pushReplacement(
+    context,
+    MaterialPageRoute(
+      builder: (_) => HomeScreen(storage: ExpenseStorage(SharedPreferencesAsync())),
+    ),
+  );
+}
 
   @override
   void dispose() {
+    _scaleAnimation.dispose();
     _animationController.dispose();
     super.dispose();
   }
@@ -99,9 +105,7 @@ class _SplashScreenState extends State<SplashScreen>
                 ),
               ),
               const SizedBox(height: 40),
-              const CircularProgressIndicator(
-                color: Colors.white,
-              ),
+              const CircularProgressIndicator(color: Colors.white),
             ],
           ),
         ),
